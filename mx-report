@@ -1,0 +1,12 @@
+#!/bin/bash
+set -eu -o pipefail
+
+DIR="$(cd "$(dirname "$0")" && pwd)"
+cd "$DIR"
+
+./mx-embed --daily   > monitorix_1day.html
+./mx-embed --weekly  > monitorix_1week.html
+./mx-embed --monthly > monitorix_1month.html
+./mx-embed --yearly  > monitorix_1year.html
+
+./mx-deploy

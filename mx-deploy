@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+cd "$(dirname "$0")" || exit 1
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+LOG_DIR=/var/log/minixstats
+BRANCH="$(git branch --show-current)"
+
+if [ -z "$BRANCH" ]; then
+  echo "Error: repository is in detached HEAD state" >&2
+  exit 1
+fi
+
+if [ -z "$(git status --porcelain)" ]; then
+  exit 0
+fi
+
+mkdir -p "$LOG_DIR"
+LOG_FILE="$LOG_DIR/$(date '+%Y-%m-%d').log"
+
+prefix_log() {
+  while IFS= read -r line || [ -n "$line" ]; do
+    printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$line"
+  done
+}
+
+{
+  echo "changes detected, generating index.html"
+
+  # index.html generation
+  # Please see https://github.com/rioastamal/shdir-listing
+  # Workarounds:
+  # - Replace "./" href in index.html root file.
+  # - Replace the first 404 link in index.html non-root files.
+  if ! (
+    ./external/shdir-listing/shdir-listing.sh -d 9999 . \
+    && find .git -name "index.html" -exec rm -f {} + \
+    && sed -i '/<a href="\.git\/">/d' ./index.html \
+    && sed -i '/<a href="\.\/">/d' ./index.html \
+    && find . -mindepth 2 -name index.html -exec sed -i '
+/<li><a href="/{
+  s|<li><a href="[^"]*">[^<]*</a></li>|<li><a href="../">..</a></li>|
+  :a
+  n
+  ba
+}
+' {} +
+  ); then
+    echo "index.html generation failed, aborting deploy"
+    exit 1
+  fi
+
+  # Stage everything, including deletions
+  git add -A
+
+  if git diff --cached --quiet; then
+    echo "nothing to commit after generation"
+    exit 0
+  fi
+
+  # Create a fresh parentless commit from the staged index and move the branch to it
+  TREE="$(git write-tree)"
+  COMMIT="$(git commit-tree "$TREE" -m "$(date '+%Y-%m-%d %H:%M:%S')")"
+  git reset --soft "$COMMIT"
+
+  if git push --force origin "$BRANCH"; then
+    echo "push succeeded, pruning old git objects"
+    git reflog expire --expire=now --all
+    git -c gc.autoDetach=false gc --prune=now --quiet
+    echo "deploy finished"
+  else
+    echo "git push failed"
+    exit 1
+  fi
+} 2>&1 | prefix_log >> "$LOG_FILE"

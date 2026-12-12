@@ -1,0 +1,51 @@
+#!/bin/bash
+set -eu -o pipefail
+
+# Usage: mx-embed --daily|--weekly|--monthly|--yearly
+
+BASE="http://localhost:8080"
+CGI="$BASE/monitorix-cgi/monitorix.cgi?mode=localhost&graph=all&when=%s&color=black"
+
+case "$1" in
+    --daily)   period=1day ;;
+    --weekly)  period=1week ;;
+    --monthly) period=1month ;;
+    --yearly)  period=1year ;;
+    *) echo "Usage: $0 --daily|--weekly|--monthly|--yearly" >&2; exit 1 ;;
+esac
+
+URL="${CGI//%s/$period}"
+
+html=$(curl -sf "$URL") || { echo "Error fetching $URL" >&2; exit 1; }
+
+# Embed CSS (optional; missing CSS must not abort under pipefail)
+css_url=$(printf '%s' "$html" | grep -oE "https?://[^[:space:]\"']+\.css" | head -n1 || true)
+if [ -n "$css_url" ]; then
+    css=$(curl -sf "$css_url") || { echo "Error fetching $css_url" >&2; exit 1; }
+    link_tag=$(printf '%s' "$html" | grep -oE "<link[^>]+>" | grep -F "$css_url" | head -n1 || true)
+    if [ -n "$link_tag" ]; then
+        html="${html//"$link_tag"/<style>${css}</style>}"
+    fi
+fi
+
+# Rewrite zoom popups while URLs are still short. Chrome blocks window.open(data:...).
+html=$(printf '%s' "$html" | sed -E -f <(cat <<'SED'
+s|href="javascript:void\(window\.open\('([^']+)','','([^']*)'\)\)"|href="#" onclick="var w=window.open('','','\2');w.document.write('<!doctype html><title>zoom</title><img src=\\'\1\\'>');return false;"|g
+SED
+))
+
+# Collect every absolute PNG URL (img src, favicon, zoom document.write, etc.)
+mapfile -t img_urls < <(
+    printf '%s' "$html" | grep -oE "https?://[^[:space:]\"'<>]+\.png" | sort -u || true
+)
+
+for img_url in "${img_urls[@]+"${img_urls[@]}"}"; do
+    [ -n "$img_url" ] || continue
+    if ! b64=$(curl -sf "$img_url" | base64 -w0); then
+        echo "Warning: failed to fetch $img_url" >&2
+        continue
+    fi
+    html="${html//"$img_url"/data:image/png;base64,$b64}"
+done
+
+printf '%s\n' "$html"

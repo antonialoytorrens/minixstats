@@ -1,0 +1,2 @@
+0 * * * * nice -n 19 ionice -c 2 -n 7 flock -w 3300 /tmp/minixstats-mx-report.lock /home/linux/minixstats/mx-report
+30 3 * * 0 nice -n 19 ionice -c 2 -n 7 flock /tmp/minixstats-mx-report.lock /home/linux/minixstats/mx-clean
